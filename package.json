@@ -1,0 +1,49 @@
+{
+  "name": "nuance-desk",
+  "version": "1.0.0",
+  "description": "A lightweight Windows desktop companion for Nuance Live with screen sharing and editable personas.",
+  "author": "MR FOX",
+  "license": "MIT",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron .",
+    "pack:dir": "electron-builder --dir",
+    "dist": "electron-builder --win nsis"
+  },
+  "dependencies": {
+    "@livekit/components-core": "^0.12.10",
+    "express": "^5.1.0",
+    "livekit-client": "^2.15.6"
+  },
+  "devDependencies": {
+    "electron": "^39.8.10",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "ai.mrfox.nuancedesk",
+    "productName": "Nuance Desk",
+    "directories": {
+      "output": "release"
+    },
+    "artifactName": "${productName}-Setup-${version}.${ext}",
+    "files": [
+      "src/**/*",
+      "public/**/*",
+      "README.md",
+      "LICENSE",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}
