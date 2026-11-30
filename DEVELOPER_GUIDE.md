@@ -22,7 +22,8 @@ Nuance Desk is a lightweight Windows desktop interface for talking to a real-tim
 - Set expressiveness from 0 to 2.
 - Start and end live voice sessions.
 - Mute/unmute their microphone.
-- Select a screen or window using the native desktop capture picker.
+- Select a webcam, screen, or window as the optional video input.
+- Preview and stop the active camera or display capture.
 - View the remote persona video and audio, session state, and transcript events.
 - Read the developer documentation from the app.
 
@@ -57,7 +58,8 @@ Installer output is in `release/`. Use Node.js 20 LTS or later. Before distribut
 | `src/preload.cjs` | Exposes only specific IPC functions to renderer |
 | `public/index.html` | Studio, persona editor, settings and docs screens |
 | `public/style.css` | Theme, responsive layout and controls |
-| `public/app.js` | Renderer state, token flow, polling, LiveKit and screen sharing |
+| `public/motion.css` | Capture controls, restrained motion and reduced-motion support |
+| `public/app.js` | Renderer state, token flow, polling, LiveKit, camera and display capture |
 | `README.md` | Install/run instructions |
 | `DEVELOPER_GUIDE.md` | This handover |
 
@@ -118,7 +120,7 @@ Current body created by `src/main.cjs`:
   "expressiveness": 1,
   "end_user_id": "local-windows-user",
   "interface_setup": {
-    "video": { "input": { "camera": false } },
+    "video": { "input": { "camera": true } },
     "runtime_tools": { "end_call": true }
   }
 }
@@ -196,30 +198,24 @@ Subscribe to the room's data event and filter topic `nuance_live`. The SDK/docs 
 
 To close a running session, send `{ "type": "session.close" }` over the topic and disconnect the LiveKit room. The server events route will also eventually report `ended`.
 
-## 6. Screen-sharing implementation and limitation
+## 6. Camera and screen/window video
 
-### Current approach
+The Live Studio offers a selectable webcam and an in-app screen/window picker. The controls are enabled only after a LiveKit session is connected. Camera permission is requested only when the user starts the camera. The capture picker lists Electron desktop sources with thumbnails; capture begins only after the user selects a source and confirms.
 
-The app uses Electron's desktop capture permission flow and `navigator.mediaDevices.getDisplayMedia()` to let the user choose a screen or window. The captured `MediaStreamTrack` is published to the LiveKit room with:
+Electron's `session.defaultSession.setDisplayMediaRequestHandler()` must receive a `DesktopCapturerSource` for `getDisplayMedia()` to resolve. The renderer asks the main process to validate the selected source ID, then calls `navigator.mediaDevices.getDisplayMedia()` in direct response to the user's confirmation. The main process re-resolves that source ID and grants only that source. Do not silently select the first monitor or capture before an explicit user action.
+
+The camera and screen/window are mutually exclusive video inputs. Both tracks are published as the room's camera source because the documented Nuance interface exposes a camera video input and does not specify a separate screen-share source:
 
 ```js
-room.localParticipant.publishTrack(screenTrack, {
+room.localParticipant.publishTrack(videoTrack, {
   source: Track.Source.Camera,
   name: 'desktop-screen'
 });
 ```
 
-The reason is a documented integration gap: the supplied Nuance public docs describe an optional camera video input and LiveKit publication, but do not describe a distinct screen-share source or a custom-video input contract. The code publishes the screen track under the LiveKit Camera source classification as an experimental compatibility technique. It is not confirmed that all Nuance deployments consume it as visual input.
+Token creation sets `interface_setup.video.input.camera` to `true` so the user-selected camera or desktop video can be sent to the session. This enables the documented camera input; it does not prove that every Nuance deployment interprets shared screen content as intended. The UI must retain this compatibility caveat unless screen understanding is verified against a real account and changing on-screen content.
 
-The token currently sets `interface_setup.video.input.camera` to `false`, because the app intends to use the desktop capture rather than a webcam. If the backend ignores the published screen track, test these options in a controlled dev account:
-
-1. Keep camera false and publish the screen as `Track.Source.Camera` (current implementation).
-2. Remove `video.input.camera: false` and test whether the deployment accepts a published custom camera track.
-3. Ask Nuance support whether screen sharing is supported and what exact source/metadata is required.
-
-Do not claim the screen-share feature is confirmed until a human can share a desktop and the persona accurately describes changing on-screen content. Keep the compatibility notice in the UI until this is verified. If no visual input is accepted, retain the working audio-only experience and explain the limitation.
-
-Screen capture is user-initiated, and Windows/Electron shows a source picker. Do not start screen capture silently. Stop the track when the user presses Stop sharing, when the source ends, or when the session ends.
+Stop and unpublish a capture when the user stops it, the source ends, or the session ends. Keep the preview muted and local. Do not add a silent capture fallback or claim the persona can see desktop content without a real-service check.
 
 ## 7. Transcript and event handling
 
@@ -260,12 +256,12 @@ Prompt guidance:
 
 Current screens:
 
-1. **Live Studio:** AI video stage, status, start/end, mic, screen-share, transcript, persona selector and prompt preview.
+1. **Live Studio:** AI video stage, status, start/end, mic, webcam selection, screen/window picker, local video preview, transcript, persona selector and prompt preview.
 2. **Personas & Prompts:** persona cards, ID, editable prompt, expressiveness slider and save action.
 3. **Settings:** API key entry, secure save/remove, key configured status and API endpoints.
 4. **Developer Docs:** short in-app architecture summary with link to official docs.
 
-Visual style: dark navy/charcoal surfaces, subtle borders, warm orange/red gradient for primary actions, readable small labels, clear active/disabled states. Do not replace clear controls with decorative icons alone. Ensure keyboard focus, screen-reader labels and sensible scaling if making a major UI revision.
+Visual style: dark navy/charcoal surfaces, subtle borders, warm orange/red gradient for primary actions, readable small labels, clear active/disabled states, restrained motion, and reduced-motion support. Do not replace clear controls with decorative icons alone. Ensure keyboard focus, screen-reader labels and sensible scaling if making a major UI revision.
 
 ## 10. Error handling and diagnostics
 
@@ -274,7 +270,7 @@ Keep user-facing messages concise and safe. Never show or log the API key or ses
 - API key invalid/revoked: create a new key in the Nuance platform and replace it in Settings.
 - `legal_required`: sign into the platform with the key-owning account and accept the required agreements.
 - Persona preparation can take around 30 seconds.
-- Browser/Electron media permission failure: check Windows microphone/privacy settings and app permission.
+- Browser/Electron media permission failure: check Windows microphone/camera privacy settings and app permission.
 - AI hears itself: use headphones or verify echo cancellation.
 - No sound: ensure remote audio tracks are attached and Windows output device is active.
 - Events route must remain polled; a stopped poll can cause the conversation to be abandoned.
@@ -285,7 +281,7 @@ A future diagnostics page should expose connection stage, API status/code, `requ
 
 ## 11. Known prototype limitations / next improvements
 
-- **Screen-share path is experimental** as described above; validate with Nuance before marketing it as confirmed.
+- Screen capture uses the documented camera input because no distinct Nuance screen-share contract is documented; validate screen understanding with Nuance before marketing it as confirmed.
 - No account login or multi-user identity system. The prototype uses one local pseudonymous ID.
 - Persona prompts are not yet persisted between launches.
 - Transcript currently appends streamed deltas; it could improve by separating user/AI turns and handling transcript completion events.
@@ -322,9 +318,9 @@ Before changing code:
 2. Inspect the actual current code; do not assume the docs and implementation are identical.
 3. Consult current Nuance docs for any API/event/field change.
 4. Preserve the API-key security boundary: secret key in Electron main only; renderer receives a one-use session token only.
-5. Preserve user-initiated microphone and screen capture, clear permission prompts and cleanup.
+5. Preserve user-initiated microphone, camera and screen capture, clear permission prompts and cleanup.
 6. Do not invent Nuance endpoints, fields, persona IDs or event names.
-7. Do not claim screen-sharing compatibility until tested against the real service.
+7. Do not claim screen-content understanding until tested against the real service.
 8. Keep MR FOX developer credit and the independent-project disclaimer.
 9. Update this guide whenever architecture, dependencies, API flow, storage or feature behaviour changes.
 10. Run `npm install` and `npm start` / `npm run dist` where the environment permits, and report tests honestly.

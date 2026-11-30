@@ -6,57 +6,598 @@ const defaults = {
   sonia: 'You are Sonia, a warm, calm and helpful desktop AI companion. You help the user understand what is on their screen, explain software and answer general questions. Speak naturally in concise English. When you cannot clearly see or know something, say so rather than guessing. Do not claim to control the computer or perform actions unless a connected tool actually did it.',
   mira: 'You are Mira, a curious, clear and encouraging desktop AI companion. You help the user understand what is on their screen, explain software and answer general questions. Speak naturally in concise English. When you cannot clearly see or know something, say so rather than guessing. Do not claim to control the computer or perform actions unless a connected tool actually did it.'
 };
-let prompts = {...defaults}, currentPersona='mira', room=null, sessionToken=null, conversationId=null, pollAbort=null, polling=false, micTrack=null, screenTrack=null, localScreenStream=null, micEnabled=true;
 
-function showPage(name){ document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===`page-${name}`)); document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active',n.dataset.page===name)); const titles={studio:'Live Studio',personas:'Personas & Prompts',settings:'Settings',docs:'Developer Docs'}; $('pageTitle').textContent=titles[name]||'Live Studio'; }
-document.querySelectorAll('.nav').forEach(b=>b.addEventListener('click',()=>showPage(b.dataset.page)));
-document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>showPage(b.dataset.go)));
-$('openSettings').onclick=()=>showPage('settings');
-function syncPersona(id){ currentPersona=id; $('personaSelect').value=id; $('personaEdit').value=id; $('promptPreview').value=prompts[id]; $('systemPrompt').value=prompts[id]; document.querySelectorAll('.persona-card').forEach(c=>c.classList.toggle('selected',c.dataset.persona===id)); }
-$('personaSelect').onchange=e=>syncPersona(e.target.value); $('personaEdit').onchange=e=>syncPersona(e.target.value);
-document.querySelectorAll('.persona-card').forEach(c=>c.onclick=()=>syncPersona(c.dataset.persona));
-$('expressiveness').oninput=e=>{$('expressVal').textContent=Number(e.target.value).toFixed(1);$('expressiveness2').value=e.target.value;$('expressVal2').textContent=Number(e.target.value).toFixed(1)};
-$('expressiveness2').oninput=e=>{$('expressVal2').textContent=Number(e.target.value).toFixed(1);$('expressiveness').value=e.target.value;$('expressVal').textContent=Number(e.target.value).toFixed(1)};
-$('savePersona').onclick=()=>{prompts[currentPersona]=$('systemPrompt').value.trim();$('promptPreview').value=prompts[currentPersona];toast('Persona prompt saved for the next session.');};
-$('promptPreview').oninput=e=>{$('systemPrompt').value=e.target.value;};
-function toast(message,error=false){$('eventLine').textContent=message;$('eventLine').classList.toggle('error',error)}
-function setState(text,connected=false){$('callState').textContent=text.toUpperCase();$('liveDot').classList.toggle('on',connected);$('networkPill').textContent=connected?'CONNECTED':'NOT CONNECTED';$('startBtn').classList.toggle('hidden',connected);$('endBtn').classList.toggle('hidden',!connected);$('micBtn').disabled=!connected;$('screenBtn').disabled=!connected;$('avatarPlaceholder').classList.toggle('hidden',connected);}
-async function api(path,options={}){const r=await fetch(path,{...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||`Request failed (${r.status})${d.code?` · ${d.code}`:''}`);return d;}
-async function start(){
-  $('startBtn').disabled=true;setState('Preparing session');toast('Minting a secure session token…');
-  try{
-    const minted=await api('/api/token',{method:'POST',body:JSON.stringify({personaId:currentPersona,systemPrompt:$('promptPreview').value.trim()||prompts[currentPersona],expressiveness:Number($('expressiveness').value)})});sessionToken=minted.token;
-    if(minted.warnings?.length)toast(`Nuance warnings: ${minted.warnings.join('; ')}`);
-    const created=await api('/api/conversation',{method:'POST',body:JSON.stringify({token:sessionToken})});conversationId=created.id;
-    room=new Room({adaptiveStream:true,dynacast:true});
-    room.on(RoomEvent.TrackSubscribed,(track)=>{if(track.kind===Track.Kind.Video){const el=track.attach();el.id='remote-avatar-video';el.autoplay=true;el.playsInline=true;el.className='remote-track';$('avatarVideo').replaceWith(el);el.id='avatarVideo';} if(track.kind===Track.Kind.Audio){track.attach($('avatarAudio'));}});
-    room.on(RoomEvent.TrackUnsubscribed,(track)=>track.detach());
-    room.on(RoomEvent.DataReceived,(payload,participant,kind,topic)=>{if(topic!=='nuance_live')return;try{handleLiveEvent(JSON.parse(new TextDecoder().decode(payload)));}catch(e){console.warn('Bad Nuance event',e)}});
-    room.on(RoomEvent.Disconnected,()=>{if(polling)finish('Connection ended');});
+let prompts = { ...defaults };
+let currentPersona = 'mira';
+let room = null;
+let sessionToken = null;
+let conversationId = null;
+let polling = false;
+let micTrack = null;
+let localVideoTrack = null;
+let localVideoStream = null;
+let videoSource = null;
+let selectedScreenSourceId = null;
+let micEnabled = true;
+
+function showPage(name) {
+  document.querySelectorAll('.page').forEach(page => page.classList.toggle('active', page.id === `page-${name}`));
+  document.querySelectorAll('.nav').forEach(nav => nav.classList.toggle('active', nav.dataset.page === name));
+  const titles = { studio: 'Live Studio', personas: 'Personas & Prompts', settings: 'Settings', docs: 'Developer Docs' };
+  $('pageTitle').textContent = titles[name] || 'Live Studio';
+}
+
+document.querySelectorAll('.nav').forEach(button => button.addEventListener('click', () => showPage(button.dataset.page)));
+document.querySelectorAll('[data-go]').forEach(button => button.addEventListener('click', () => showPage(button.dataset.go)));
+$('openSettings').onclick = () => showPage('settings');
+
+function syncPersona(id) {
+  currentPersona = id;
+  $('personaSelect').value = id;
+  $('personaEdit').value = id;
+  $('promptPreview').value = prompts[id];
+  $('systemPrompt').value = prompts[id];
+  document.querySelectorAll('.persona-card').forEach(card => card.classList.toggle('selected', card.dataset.persona === id));
+}
+
+$('personaSelect').onchange = event => syncPersona(event.target.value);
+$('personaEdit').onchange = event => syncPersona(event.target.value);
+document.querySelectorAll('.persona-card').forEach(card => card.onclick = () => syncPersona(card.dataset.persona));
+$('expressiveness').oninput = event => {
+  $('expressVal').textContent = Number(event.target.value).toFixed(1);
+  $('expressiveness2').value = event.target.value;
+  $('expressVal2').textContent = Number(event.target.value).toFixed(1);
+};
+$('expressiveness2').oninput = event => {
+  $('expressVal2').textContent = Number(event.target.value).toFixed(1);
+  $('expressiveness').value = event.target.value;
+  $('expressVal').textContent = Number(event.target.value).toFixed(1);
+};
+$('savePersona').onclick = () => {
+  prompts[currentPersona] = $('systemPrompt').value.trim();
+  $('promptPreview').value = prompts[currentPersona];
+  toast('Persona prompt saved for the next session.');
+};
+$('promptPreview').oninput = event => { $('systemPrompt').value = event.target.value; };
+
+function toast(message, error = false) {
+  $('eventLine').textContent = message;
+  $('eventLine').classList.toggle('error', error);
+}
+
+function updateCaptureButtons() {
+  $('cameraBtn').textContent = videoSource === 'camera' ? '■ Stop camera' : '▣ Use camera';
+  $('screenBtn').textContent = videoSource === 'screen' ? '■ Stop sharing' : '▧ Share screen';
+  $('cameraBtn').classList.toggle('active', videoSource === 'camera');
+  $('screenBtn').classList.toggle('active', videoSource === 'screen');
+}
+
+function setState(text, connected = false) {
+  $('callState').textContent = text.toUpperCase();
+  $('liveDot').classList.toggle('on', connected);
+  $('networkPill').textContent = connected ? 'CONNECTED' : 'NOT CONNECTED';
+  $('startBtn').classList.toggle('hidden', connected);
+  $('endBtn').classList.toggle('hidden', !connected);
+  $('micBtn').disabled = !connected;
+  $('cameraBtn').disabled = !connected;
+  $('screenBtn').disabled = !connected;
+  $('cameraSelect').disabled = !connected;
+  $('refreshCameras').disabled = !connected;
+  $('avatarPlaceholder').classList.toggle('hidden', connected);
+  updateCaptureButtons();
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})${data.code ? ` · ${data.code}` : ''}`);
+  return data;
+}
+
+async function start() {
+  $('startBtn').disabled = true;
+  setState('Preparing session');
+  toast('Minting a secure session token…');
+  try {
+    const minted = await api('/api/token', {
+      method: 'POST',
+      body: JSON.stringify({
+        personaId: currentPersona,
+        systemPrompt: $('promptPreview').value.trim() || prompts[currentPersona],
+        expressiveness: Number($('expressiveness').value)
+      })
+    });
+    sessionToken = minted.token;
+    if (minted.warnings?.length) toast(`Nuance warnings: ${minted.warnings.join('; ')}`);
+
+    const created = await api('/api/conversation', {
+      method: 'POST',
+      body: JSON.stringify({ token: sessionToken })
+    });
+    conversationId = created.id;
+    room = new Room({ adaptiveStream: true, dynacast: true });
+    room.on(RoomEvent.TrackSubscribed, track => {
+      if (track.kind === Track.Kind.Video) {
+        const element = track.attach();
+        element.id = 'avatarVideo';
+        element.autoplay = true;
+        element.playsInline = true;
+        element.className = 'remote-track';
+        $('avatarVideo').replaceWith(element);
+      }
+      if (track.kind === Track.Kind.Audio) track.attach($('avatarAudio'));
+    });
+    room.on(RoomEvent.TrackUnsubscribed, track => track.detach());
+    room.on(RoomEvent.DataReceived, (payload, _participant, _kind, topic) => {
+      if (topic !== 'nuance_live') return;
+      try {
+        handleLiveEvent(JSON.parse(new TextDecoder().decode(payload)));
+      } catch (error) {
+        console.warn('Bad Nuance event', error);
+      }
+    });
+    room.on(RoomEvent.Disconnected, () => {
+      if (polling) finish('Connection ended');
+    });
     startPolling();
     toast('Waiting for Nuance to admit the session…');
-  }catch(e){setState('Unable to start');toast(e.message,true);$('startBtn').disabled=false;sessionToken=null;}
+  } catch (error) {
+    setState('Unable to start');
+    toast(error.message, true);
+    $('startBtn').disabled = false;
+    sessionToken = null;
+  }
 }
-async function startPolling(){polling=true;let after=0,failures=0,admitted=false;pollAbort=new AbortController();
-  while(polling){try{const d=await api(`/api/events/${encodeURIComponent(conversationId)}?after=${after}`,{headers:{Authorization:`Bearer ${sessionToken}`}});failures=0;for(const ev of d.events||[]){after=ev.id;if(ev.type==='preparing'){setState('AI is getting ready');toast('Nuance is preparing the AI persona…');}else if(ev.type==='admitted'){admitted=true;await joinRoom(ev.livekit_url,ev.token);}else if(ev.type==='started'){setState('Live conversation',true);toast('Session started. Speak or share your screen.');}else if(ev.type==='ended'){finish(`Session ended · ${ev.reason||'completed'}`);return;}}}catch(e){failures++;console.warn(e);if(failures>=6&&!admitted){finish('Could not follow session events');toast(e.message,true);return;}await new Promise(r=>setTimeout(r,1200));}}
+
+async function startPolling() {
+  polling = true;
+  let after = 0;
+  let failures = 0;
+  let admitted = false;
+  while (polling) {
+    try {
+      const data = await api(`/api/events/${encodeURIComponent(conversationId)}?after=${after}`, {
+        headers: { Authorization: `Bearer ${sessionToken}` }
+      });
+      failures = 0;
+      for (const event of data.events || []) {
+        after = event.id;
+        if (event.type === 'preparing') {
+          setState('AI is getting ready');
+          toast('Nuance is preparing the AI persona…');
+        } else if (event.type === 'admitted') {
+          admitted = true;
+          await joinRoom(event.livekit_url, event.token);
+        } else if (event.type === 'started') {
+          setState('Live conversation', true);
+          toast('Session started. Speak, use your camera, or share a screen.');
+        } else if (event.type === 'ended') {
+          finish(`Session ended · ${event.reason || 'completed'}`);
+          return;
+        }
+      }
+    } catch (error) {
+      failures++;
+      console.warn(error);
+      if (failures >= 6 && !admitted) {
+        finish('Could not follow session events');
+        toast(error.message, true);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1200));
+    }
+  }
 }
-async function joinRoom(url,token){try{await room.connect(url,token);micTrack=await createLocalAudioTrack({echoCancellation:true,noiseSuppression:true,autoGainControl:true});await room.localParticipant.publishTrack(micTrack,{source:Track.Source.Microphone});setState('Connected · waiting for AI',true);toast('Connected to the live room. Waiting for the persona…');}catch(e){toast(`LiveKit connection failed: ${e.message}`,true);await endSession();}}
-function handleLiveEvent(ev){if(ev.type==='session.output_transcript.delta'){appendTranscript('AI',String(ev.delta||''),true);}else if(ev.type==='session.input_transcript.delta'){appendTranscript('YOU',String(ev.delta||''),false);}else if(ev.type==='session.output_audio.done'){appendTranscript('','',false,true);}else if(ev.type==='session.started'){setState('Live conversation',true);}else if(ev.type==='session.closed'){finish(`Session closed · ${ev.reason||'ended'}`);}else if(ev.type==='error'){toast(`Nuance event error: ${ev.error?.message||ev.error?.code||'Unknown error'}`,true);} }
-function appendTranscript(who,text,append=true,separator=false){const box=$('transcript');const empty=box.querySelector('.empty-transcript');if(empty)empty.remove();if(separator){return;}let last=box.lastElementChild;if(append&&last&&last.dataset.who===who){last.querySelector('.body').textContent+=text;}else{const line=document.createElement('div');line.className='line';line.dataset.who=who;const label=document.createElement('span');label.className='who';label.textContent=who;const body=document.createElement('span');body.className='body';body.textContent=text;line.append(label,body);box.append(line);}box.scrollTop=box.scrollHeight;}
-async function sendEvent(ev){if(!room?.localParticipant)throw new Error('Not connected to the live room.');await room.localParticipant.publishData(new TextEncoder().encode(JSON.stringify(ev)),{reliable:true,topic:'nuance_live'});}
-async function endSession(){try{polling=false;pollAbort?.abort();if(room){try{await sendEvent({type:'session.close'});}catch{}await room.disconnect();}if(micTrack){micTrack.stop();micTrack=null;}stopScreen();}finally{room=null;setState('Ready to connect');$('startBtn').disabled=false;sessionToken=null;conversationId=null;toast('Session ended.');}}
-function finish(message){polling=false;if(room)room.disconnect();room=null;if(micTrack){micTrack.stop();micTrack=null;}stopScreen();setState('Ready to connect');$('startBtn').disabled=false;sessionToken=null;conversationId=null;toast(message);}
-$('startBtn').onclick=start;$('endBtn').onclick=endSession;
-$('micBtn').onclick=async()=>{if(!micTrack)return;micEnabled=!micEnabled;micTrack.mute ? (micEnabled?await micTrack.unmute():await micTrack.mute()) : micTrack.mediaStreamTrack.enabled=micEnabled;$('micBtn').textContent=micEnabled?'🎙 Mic on':'🔇 Mic off';};
-async function shareScreen(){try{const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:10},audio:false});localScreenStream=stream;screenTrack=stream.getVideoTracks()[0];screenTrack.onended=stopScreen; // Nuance documents a Camera video input rather than a separate screen-share source; publish the selected display under Camera source.
-  await room.localParticipant.publishTrack(screenTrack,{source:Track.Source.Camera,name:'desktop-screen'});$('screenPreview').srcObject=stream;$('screenPreviewWrap').classList.remove('hidden');$('screenBtn').textContent='▣ Screen shared';toast('Screen track published. Ask the AI to describe the shared screen.');
- }catch(e){toast(`Screen sharing was not started: ${e.message}`,true);}}
-function stopScreen(){if(screenTrack){try{room?.localParticipant?.unpublishTrack(screenTrack);}catch{}screenTrack.stop();screenTrack=null;}if(localScreenStream){localScreenStream.getTracks().forEach(t=>t.stop());localScreenStream=null;}$('screenPreview').srcObject=null;$('screenPreviewWrap').classList.add('hidden');$('screenBtn').textContent='▣ Share screen';}
-$('screenBtn').onclick=shareScreen;$('stopScreen').onclick=stopScreen;
-$('clearTranscript').onclick=()=>{$('transcript').innerHTML='<div class="empty-transcript">Conversation transcript will appear here.</div>';};
-$('toggleKey').onclick=()=>{const i=$('apiKey');i.type=i.type==='password'?'text':'password';$('toggleKey').textContent=i.type==='password'?'Show':'Hide';};
-async function refreshKeyStatus(){const s=await window.desktop.settingsStatus();$('keyStatus').innerHTML=`<i></i><span>${s.keyHint}</span>`;}
-$('saveKey').onclick=async()=>{try{await window.desktop.saveKey($('apiKey').value);$('apiKey').value='';await refreshKeyStatus();toast('API key encrypted and saved on this PC.');}catch(e){toast(e.message,true);}};
-$('clearKey').onclick=async()=>{if(!confirm('Remove the saved Nuance API key from this PC?'))return;await window.desktop.clearKey();await refreshKeyStatus();toast('Saved API key removed.');};
-window.addEventListener('beforeunload',()=>{polling=false;try{room?.disconnect();}catch{}});
-(async()=>{syncPersona('mira');try{await refreshKeyStatus();const s=await api('/api/status');if(!s.configured)toast('Add your Nuance API key in Settings to get started.');}catch(e){toast(e.message,true);}})();
+
+async function joinRoom(url, token) {
+  try {
+    await room.connect(url, token);
+    micTrack = await createLocalAudioTrack({ echoCancellation: true, noiseSuppression: true, autoGainControl: true });
+    await room.localParticipant.publishTrack(micTrack, { source: Track.Source.Microphone });
+    setState('Connected · waiting for AI', true);
+    toast('Connected to the live room. Waiting for the persona…');
+  } catch (error) {
+    toast(`LiveKit connection failed: ${error.message}`, true);
+    await endSession();
+  }
+}
+
+function handleLiveEvent(event) {
+  if (event.type === 'session.output_transcript.delta') {
+    appendTranscript('AI', String(event.delta || ''));
+  } else if (event.type === 'session.input_transcript.delta') {
+    appendTranscript('YOU', String(event.delta || ''));
+  } else if (event.type === 'session.output_audio.done') {
+    appendTranscript('', '', true, true);
+  } else if (event.type === 'session.started') {
+    setState('Live conversation', true);
+  } else if (event.type === 'session.closed') {
+    finish(`Session closed · ${event.reason || 'ended'}`);
+  } else if (event.type === 'error') {
+    toast(`Nuance event error: ${event.error?.message || event.error?.code || 'Unknown error'}`, true);
+  }
+}
+
+function appendTranscript(who, text, append = true, separator = false) {
+  const box = $('transcript');
+  const empty = box.querySelector('.empty-transcript');
+  if (empty) empty.remove();
+  if (separator) return;
+  const last = box.lastElementChild;
+  if (append && last && last.dataset.who === who) {
+    last.querySelector('.body').textContent += text;
+  } else {
+    const line = document.createElement('div');
+    line.className = 'line';
+    line.dataset.who = who;
+    const label = document.createElement('span');
+    label.className = 'who';
+    label.textContent = who;
+    const body = document.createElement('span');
+    body.className = 'body';
+    body.textContent = text;
+    line.append(label, body);
+    box.append(line);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+async function sendEvent(event) {
+  if (!room?.localParticipant) throw new Error('Not connected to the live room.');
+  await room.localParticipant.publishData(
+    new TextEncoder().encode(JSON.stringify(event)),
+    { reliable: true, topic: 'nuance_live' }
+  );
+}
+
+async function stopVideoInput() {
+  const track = localVideoTrack;
+  const stream = localVideoStream;
+  localVideoTrack = null;
+  localVideoStream = null;
+  videoSource = null;
+  if (track) track.onended = null;
+
+  let unpublishError;
+  try {
+    if (track && room?.localParticipant) await room.localParticipant.unpublishTrack(track);
+  } catch (error) {
+    unpublishError = error;
+  } finally {
+    stream?.getTracks().forEach(mediaTrack => {
+      mediaTrack.onended = null;
+      mediaTrack.stop();
+    });
+    if (track && track.readyState !== 'ended') track.stop();
+    $('capturePreview').srcObject = null;
+    $('capturePreviewWrap').classList.add('hidden');
+    updateCaptureButtons();
+  }
+  if (unpublishError) throw unpublishError;
+}
+
+async function publishVideoInput(stream, source, name) {
+  const track = stream.getVideoTracks()[0];
+  if (!track) {
+    stream.getTracks().forEach(mediaTrack => mediaTrack.stop());
+    throw new Error('No video track was returned by the selected source.');
+  }
+  await stopVideoInput();
+  localVideoTrack = track;
+  localVideoStream = stream;
+  videoSource = source;
+  track.onended = () => {
+    void stopVideoInput().then(() => toast(source === 'screen' ? 'Screen sharing stopped.' : 'Camera stopped.'))
+      .catch(error => toast(`Could not stop the video input: ${error.message}`, true));
+  };
+  try {
+    await room.localParticipant.publishTrack(track, { source: Track.Source.Camera, name });
+  } catch (error) {
+    await stopVideoInput();
+    throw error;
+  }
+  $('capturePreview').srcObject = stream;
+  $('capturePreviewWrap').classList.remove('hidden');
+  $('captureTitle').textContent = source === 'screen' ? 'SCREEN / WINDOW PREVIEW' : 'CAMERA PREVIEW';
+  updateCaptureButtons();
+}
+
+async function refreshCameras() {
+  const select = $('cameraSelect');
+  const previous = select.value;
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter(device => device.kind === 'videoinput');
+  select.replaceChildren(new Option('Default camera', ''));
+  devices.forEach((device, index) => {
+    select.add(new Option(device.label || `Camera ${index + 1}`, device.deviceId));
+  });
+  if (devices.some(device => device.deviceId === previous)) select.value = previous;
+  $('cameraHelp').textContent = devices.length
+    ? 'Camera and screen sharing are mutually exclusive. Camera permission is requested only when you start it.'
+    : 'No camera detected yet. Connect a camera or refresh after granting camera permission.';
+}
+
+async function startCamera() {
+  if (!room?.localParticipant) return;
+  if (videoSource === 'camera') {
+    try {
+      await stopVideoInput();
+      toast('Camera stopped.');
+    } catch (error) {
+      toast(`Could not stop the camera: ${error.message}`, true);
+    }
+    return;
+  }
+
+  if (videoSource === 'screen') {
+    try {
+      await stopVideoInput();
+    } catch (error) {
+      toast(`Could not stop screen sharing: ${error.message}`, true);
+      return;
+    }
+  }
+
+  let stream;
+  try {
+    const deviceId = $('cameraSelect').value;
+    const video = deviceId
+      ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      : { width: { ideal: 1280 }, height: { ideal: 720 } };
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video });
+    await publishVideoInput(stream, 'camera', 'webcam-camera');
+    await refreshCameras().catch(error => console.warn('Could not refresh the camera list.', error));
+    toast('Camera is live. Its video is being sent to the session.');
+  } catch (error) {
+    if (stream && stream !== localVideoStream) stream.getTracks().forEach(track => track.stop());
+    toast(`Camera could not be started: ${error.message}`, true);
+  }
+}
+
+function cancelScreenPicker() {
+  selectedScreenSourceId = null;
+  $('screenPicker').close();
+  window.desktop.clearScreenSelection().catch(error => toast(`Could not clear the selected screen: ${error.message}`, true));
+}
+
+async function openScreenPicker() {
+  if (!room?.localParticipant) return;
+  if (videoSource === 'screen') {
+    try {
+      await stopVideoInput();
+      toast('Screen sharing stopped.');
+    } catch (error) {
+      toast(`Could not stop screen sharing: ${error.message}`, true);
+    }
+    return;
+  }
+  if (videoSource === 'camera') {
+    try {
+      await stopVideoInput();
+    } catch (error) {
+      toast(`Could not stop the camera: ${error.message}`, true);
+      return;
+    }
+  }
+
+  const grid = $('screenSources');
+  const shareButton = $('shareSelectedScreen');
+  grid.replaceChildren();
+  shareButton.disabled = true;
+  selectedScreenSourceId = null;
+  try {
+    const sources = await window.desktop.listScreens();
+    if (!sources.length) {
+      grid.textContent = 'No screens or windows are available. Close this dialog and try again.';
+    }
+    sources.forEach(source => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'capture-source';
+      button.setAttribute('aria-pressed', 'false');
+      const image = document.createElement('img');
+      image.src = source.thumbnail;
+      image.alt = '';
+      const name = document.createElement('span');
+      name.textContent = source.name;
+      button.append(image, name);
+      button.addEventListener('click', async () => {
+        try {
+          await window.desktop.selectScreen(source.id);
+          selectedScreenSourceId = source.id;
+          grid.querySelectorAll('.capture-source').forEach(item => {
+            const selected = item === button;
+            item.classList.toggle('selected', selected);
+            item.setAttribute('aria-pressed', String(selected));
+          });
+          shareButton.disabled = false;
+        } catch (error) {
+          toast(error.message, true);
+        }
+      });
+      grid.append(button);
+    });
+    $('screenPicker').showModal();
+  } catch (error) {
+    toast(`Could not list screens and windows: ${error.message}`, true);
+  }
+}
+
+async function shareSelectedScreen() {
+  if (!selectedScreenSourceId) return;
+  let capture;
+  try {
+    capture = navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 10, max: 15 } },
+      audio: false
+    });
+  } catch (error) {
+    cancelScreenPicker();
+    toast(`Screen sharing could not start: ${error.message}`, true);
+    return;
+  }
+
+  selectedScreenSourceId = null;
+  $('screenPicker').close();
+  $('shareSelectedScreen').disabled = true;
+  try {
+    const stream = await capture;
+    await publishVideoInput(stream, 'screen', 'desktop-screen');
+    toast('Screen or window is shared. Ask the AI about the visible content.');
+  } catch (error) {
+    await window.desktop.clearScreenSelection().catch(cleanupError => {
+      console.error('Could not clear the selected display source.', cleanupError);
+    });
+    toast(`Screen sharing was not started: ${error.message}`, true);
+  }
+}
+
+async function endSession() {
+  const activeRoom = room;
+  let cleanupError;
+  try {
+    polling = false;
+    cancelScreenPicker();
+    if (activeRoom) {
+      try {
+        await sendEvent({ type: 'session.close' });
+      } catch (error) {
+        console.warn('Could not send session.close.', error);
+      }
+    }
+    await stopVideoInput();
+  } catch (error) {
+    cleanupError = error;
+  }
+  try {
+    if (micTrack) {
+      const track = micTrack;
+      micTrack = null;
+      try {
+        if (activeRoom) await activeRoom.localParticipant.unpublishTrack(track);
+      } catch (error) {
+        cleanupError = cleanupError || error;
+      } finally {
+        track.stop();
+      }
+    }
+    if (activeRoom) await activeRoom.disconnect();
+  } catch (error) {
+    cleanupError = cleanupError || error;
+  } finally {
+    room = null;
+    if (micTrack) {
+      micTrack.stop();
+      micTrack = null;
+    }
+    await stopVideoInput().catch(error => console.error('Video cleanup failed.', error));
+    setState('Ready to connect');
+    $('startBtn').disabled = false;
+    sessionToken = null;
+    conversationId = null;
+    toast(cleanupError ? `Session ended with a cleanup warning: ${cleanupError.message}` : 'Session ended.', Boolean(cleanupError));
+  }
+}
+
+function finish(message) {
+  polling = false;
+  cancelScreenPicker();
+  const activeRoom = room;
+  room = null;
+  if (activeRoom) activeRoom.disconnect();
+  if (micTrack) {
+    micTrack.stop();
+    micTrack = null;
+  }
+  void stopVideoInput().catch(error => console.error('Video cleanup failed.', error));
+  setState('Ready to connect');
+  $('startBtn').disabled = false;
+  sessionToken = null;
+  conversationId = null;
+  toast(message);
+}
+
+$('startBtn').onclick = start;
+$('endBtn').onclick = endSession;
+$('micBtn').onclick = async () => {
+  if (!micTrack) return;
+  micEnabled = !micEnabled;
+  if (micEnabled) await micTrack.unmute();
+  else await micTrack.mute();
+  $('micBtn').textContent = micEnabled ? '🎙 Mic on' : '🔇 Mic off';
+};
+$('cameraBtn').onclick = startCamera;
+$('refreshCameras').onclick = () => refreshCameras().catch(error => toast(`Could not list cameras: ${error.message}`, true));
+$('cameraSelect').onchange = () => {
+  if (videoSource === 'camera') toast('Camera choice updated. Stop and restart the camera to use it.');
+};
+$('screenBtn').onclick = openScreenPicker;
+$('cancelScreenPicker').onclick = cancelScreenPicker;
+$('cancelScreenPickerBottom').onclick = cancelScreenPicker;
+$('shareSelectedScreen').onclick = shareSelectedScreen;
+$('stopCapture').onclick = async () => {
+  try {
+    await stopVideoInput();
+    toast('Video input stopped.');
+  } catch (error) {
+    toast(`Could not stop the video input: ${error.message}`, true);
+  }
+};
+$('screenPicker').addEventListener('cancel', event => {
+  event.preventDefault();
+  cancelScreenPicker();
+});
+$('clearTranscript').onclick = () => {
+  $('transcript').innerHTML = '<div class="empty-transcript">Conversation transcript will appear here.</div>';
+};
+$('toggleKey').onclick = () => {
+  const input = $('apiKey');
+  input.type = input.type === 'password' ? 'text' : 'password';
+  $('toggleKey').textContent = input.type === 'password' ? 'Show' : 'Hide';
+};
+
+async function refreshKeyStatus() {
+  const status = await window.desktop.settingsStatus();
+  $('keyStatus').innerHTML = `<i></i><span>${status.keyHint}</span>`;
+}
+
+$('saveKey').onclick = async () => {
+  try {
+    await window.desktop.saveKey($('apiKey').value);
+    $('apiKey').value = '';
+    await refreshKeyStatus();
+    toast('API key encrypted and saved on this PC.');
+  } catch (error) {
+    toast(error.message, true);
+  }
+};
+$('clearKey').onclick = async () => {
+  if (!confirm('Remove the saved Nuance API key from this PC?')) return;
+  try {
+    await window.desktop.clearKey();
+    await refreshKeyStatus();
+    toast('Saved API key removed.');
+  } catch (error) {
+    toast(error.message, true);
+  }
+};
+
+window.addEventListener('beforeunload', () => {
+  polling = false;
+  room?.disconnect();
+  localVideoStream?.getTracks().forEach(track => track.stop());
+});
+
+(async () => {
+  syncPersona('mira');
+  try {
+    await refreshCameras().catch(error => console.warn('Could not list cameras.', error));
+    await refreshKeyStatus();
+    const status = await api('/api/status');
+    if (!status.configured) toast('Add your Nuance API key in Settings to get started.');
+  } catch (error) {
+    toast(error.message, true);
+  }
+})();

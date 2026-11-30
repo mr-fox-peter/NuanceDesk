@@ -6,6 +6,7 @@ const express = require('express');
 let win;
 let server;
 let port;
+let selectedDesktopSourceId = null;
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.enc');
 function readSettings() {
   try {
@@ -31,6 +32,14 @@ ipcMain.handle('screens:list', async () => {
   const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: true });
   return sources.map(s => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.toDataURL(), displayId: s.display_id }));
 });
+ipcMain.handle('screens:select', async (_event, sourceId) => {
+  if (typeof sourceId !== 'string' || !sourceId) throw new Error('Choose a screen or window first.');
+  const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
+  if (!sources.some(source => source.id === sourceId)) throw new Error('That screen or window is no longer available. Refresh the list and try again.');
+  selectedDesktopSourceId = sourceId;
+  return { ok: true };
+});
+ipcMain.handle('screens:clear-selection', () => { selectedDesktopSourceId = null; });
 
 function safeError(res, err) { console.error(err); res.status(err.status || 500).json({ error: err.publicMessage || 'The request failed. Check the app log and Nuance response.' }); }
 function createServer() {
@@ -58,7 +67,7 @@ function createServer() {
         expressiveness: Math.max(0, Math.min(2, Number(p.expressiveness ?? 1))),
         end_user_id: 'local-windows-user',
         interface_setup: {
-          video: { input: { camera: false } },
+          video: { input: { camera: true } },
           runtime_tools: { end_call: true }
         }
       };
@@ -103,6 +112,22 @@ async function createWindow() {
   port = server.address().port;
   win = new BrowserWindow({ width: 1440, height: 920, minWidth: 1080, minHeight: 700, backgroundColor:'#0b0e14', title:'Nuance Desk', autoHideMenuBar:true, webPreferences:{ preload:path.join(__dirname,'preload.cjs'), contextIsolation:true, nodeIntegration:false, sandbox:true } });
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => callback(['media','display-capture'].includes(permission)));
+  session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+    const sourceId = selectedDesktopSourceId;
+    selectedDesktopSourceId = null;
+    if (!sourceId) {
+      callback(null);
+      return;
+    }
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
+      const source = sources.find(candidate => candidate.id === sourceId);
+      callback(source ? { video: source } : null);
+    } catch (error) {
+      console.error('Unable to provide the selected display capture source.', error);
+      callback(null);
+    }
+  });
   await win.loadURL(`http://127.0.0.1:${port}`);
   win.on('closed', () => { win = null; });
 }
