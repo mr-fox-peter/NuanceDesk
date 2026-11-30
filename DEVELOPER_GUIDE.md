@@ -17,6 +17,7 @@ Nuance Desk is a lightweight Windows desktop interface for talking to a real-tim
 
 - Configure their own Nuance API key inside Settings.
 - Keep the API key out of renderer code and encrypt it locally.
+- Store optional private assistant context encrypted locally and add it only to the session prompt.
 - Select one of Nuance's supported persona IDs: `sam`, `sonia`, or `mira`.
 - Edit each persona's `personality.system_prompt` independently.
 - Set expressiveness from 0 to 2.
@@ -25,6 +26,7 @@ Nuance Desk is a lightweight Windows desktop interface for talking to a real-tim
 - Select a webcam, screen, or window as the optional video input.
 - Preview and stop the active camera or display capture.
 - View the remote persona video and audio, session state, and transcript events.
+- Pop out the live AI stage into a compact window and optionally keep it above other windows.
 - Read the developer documentation from the app.
 
 The UI uses a dark charcoal/navy theme with orange-red accents. Keep the UI polished, compact, accessible, and practical. Developer attribution must remain visible as **Developed by MR FOX**. Do not imply that this app is an official Nuance product.
@@ -81,6 +83,8 @@ app.getPath('userData')/settings.enc
 The main process decrypts the file only when a backend route needs the key. Never add a route that returns the key, log it, put it in `localStorage`, write it into `public/`, or hardcode it in this repository. The UI only receives a configured/not-configured status.
 
 If `safeStorage.isEncryptionAvailable()` is false, key save must fail closed. Do not silently fall back to plaintext. `settings.enc` is per Windows user profile and must not be copied into a public build or source-control repository.
+
+The optional `privateAssistantContext` value is stored in the same encrypted settings file. The Settings UI can read, update, and clear it through narrow preload IPC; the renderer never receives the API key. The local backend appends the context to the selected persona prompt when it creates a Nuance session token. The text is not embedded in source or release assets, but it is sent to Nuance as part of the session prompt. Do not log it or include it in public bug reports.
 
 ### Local HTTP server
 
@@ -256,10 +260,12 @@ Prompt guidance:
 
 Current screens:
 
-1. **Live Studio:** AI video stage, status, start/end, mic, webcam selection, screen/window picker, local video preview, transcript, persona selector and prompt preview.
+1. **Live Studio:** AI video stage, status, start/end, mic, webcam selection, screen/window picker, local video preview, transcript, persona selector, prompt preview, compact pop-out and always-on-top controls.
 2. **Personas & Prompts:** persona cards, ID, editable prompt, expressiveness slider and save action.
-3. **Settings:** API key entry, secure save/remove, key configured status and API endpoints.
+3. **Settings:** API key entry, secure save/remove, private assistant context, key configured status and API endpoints.
 4. **Developer Docs:** short in-app architecture summary with link to official docs.
+
+Compact mode resizes the existing Electron window without moving the active LiveKit renderer or media stream. Main-process IPC restores the prior window size and controls `setAlwaysOnTop`; renderer CSS hides secondary panels while keeping the video stage, speech caption, and session controls visible.
 
 Visual style: dark navy/charcoal surfaces, subtle borders, warm orange/red gradient for primary actions, readable small labels, clear active/disabled states, restrained motion, and reduced-motion support. Do not replace clear controls with decorative icons alone. Ensure keyboard focus, screen-reader labels and sensible scaling if making a major UI revision.
 

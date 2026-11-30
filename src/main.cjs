@@ -7,6 +7,9 @@ let win;
 let server;
 let port;
 let selectedDesktopSourceId = null;
+let fullWindowBounds = null;
+let restoreMaximized = false;
+let miniMode = false;
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.enc');
 function readSettings() {
   try {
@@ -21,11 +24,28 @@ function writeSettings(settings) {
   fs.writeFileSync(settingsPath(), safeStorage.encryptString(JSON.stringify(settings)));
 }
 
-ipcMain.handle('settings:status', () => ({ configured: Boolean(readSettings().apiKey), keyHint: readSettings().apiKey ? 'Saved securely on this PC' : 'No API key saved' }));
+ipcMain.handle('settings:status', () => {
+  const settings = readSettings();
+  return {
+    configured: Boolean(settings.apiKey),
+    keyHint: settings.apiKey ? 'Saved securely on this PC' : 'No API key saved',
+    privateContextConfigured: Boolean(settings.privateAssistantContext)
+  };
+});
 ipcMain.handle('settings:save-key', (_e, key) => {
   if (typeof key !== 'string' || !/^nk_[A-Za-z0-9_-]+$/.test(key.trim())) throw new Error('That does not look like a Nuance API key (it should start with nk_).');
   writeSettings({ ...readSettings(), apiKey: key.trim() });
   return { ok: true };
+});
+ipcMain.handle('settings:private-context', () => String(readSettings().privateAssistantContext || ''));
+ipcMain.handle('settings:save-private-context', (_event, context) => {
+  if (typeof context !== 'string' || context.length > 5000) throw new Error('Private assistant context must be text with at most 5,000 characters.');
+  const settings = readSettings();
+  const privateAssistantContext = context.trim();
+  if (privateAssistantContext) settings.privateAssistantContext = privateAssistantContext;
+  else delete settings.privateAssistantContext;
+  writeSettings(settings);
+  return { configured: Boolean(privateAssistantContext) };
 });
 ipcMain.handle('settings:clear-key', () => { const s = readSettings(); delete s.apiKey; writeSettings(s); return { ok: true }; });
 ipcMain.handle('screens:list', async () => {
@@ -62,8 +82,9 @@ function createServer() {
       if (!['sam','sonia','mira'].includes(p.personaId)) return res.status(400).json({ error: 'Choose Sam, Sonia or Mira.' });
       const prompt = String(p.systemPrompt || '').trim();
       if (!prompt) return res.status(400).json({ error: 'Add a system prompt for the selected persona.' });
+      const privateContext = typeof settings.privateAssistantContext === 'string' ? settings.privateAssistantContext.trim() : '';
       const body = {
-        personality: { persona_id: p.personaId, system_prompt: prompt },
+        personality: { persona_id: p.personaId, system_prompt: privateContext ? `${prompt}\n\n${privateContext}` : prompt },
         expressiveness: Math.max(0, Math.min(2, Number(p.expressiveness ?? 1))),
         end_user_id: 'local-windows-user',
         interface_setup: {
@@ -106,6 +127,33 @@ function createServer() {
   return api;
 }
 
+ipcMain.handle('window:set-mini-mode', (_event, enabled) => {
+  if (!win) throw new Error('The app window is not available.');
+  const next = Boolean(enabled);
+  if (next === miniMode) return { miniMode, pinned: win.isAlwaysOnTop() };
+  if (next) {
+    restoreMaximized = win.isMaximized();
+    fullWindowBounds = win.getBounds();
+    if (restoreMaximized) win.unmaximize();
+    win.setMinimumSize(360, 420);
+    win.setSize(430, 560);
+    win.center();
+  } else {
+    win.setMinimumSize(1080, 700);
+    if (fullWindowBounds) win.setBounds(fullWindowBounds);
+    if (restoreMaximized) win.maximize();
+    fullWindowBounds = null;
+    restoreMaximized = false;
+  }
+  miniMode = next;
+  return { miniMode, pinned: win.isAlwaysOnTop() };
+});
+ipcMain.handle('window:set-always-on-top', (_event, enabled) => {
+  if (!win) throw new Error('The app window is not available.');
+  win.setAlwaysOnTop(Boolean(enabled));
+  return { pinned: win.isAlwaysOnTop() };
+});
+
 async function createWindow() {
   const api = createServer();
   await new Promise(resolve => { server = api.listen(0, '127.0.0.1', resolve); });
@@ -129,7 +177,12 @@ async function createWindow() {
     }
   });
   await win.loadURL(`http://127.0.0.1:${port}`);
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => {
+    win = null;
+    miniMode = false;
+    fullWindowBounds = null;
+    restoreMaximized = false;
+  });
 }
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => { if (server) server.close(); if (process.platform !== 'darwin') app.quit(); });

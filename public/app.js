@@ -19,6 +19,11 @@ let localVideoStream = null;
 let videoSource = null;
 let selectedScreenSourceId = null;
 let micEnabled = true;
+let sessionConnected = false;
+let miniMode = false;
+let pinnedOnTop = false;
+let assistantCaption = '';
+let assistantReplyActive = false;
 
 function showPage(name) {
   document.querySelectorAll('.page').forEach(page => page.classList.toggle('active', page.id === `page-${name}`));
@@ -73,6 +78,7 @@ function updateCaptureButtons() {
 }
 
 function setState(text, connected = false) {
+  sessionConnected = connected;
   $('callState').textContent = text.toUpperCase();
   $('liveDot').classList.toggle('on', connected);
   $('networkPill').textContent = connected ? 'CONNECTED' : 'NOT CONNECTED';
@@ -84,7 +90,18 @@ function setState(text, connected = false) {
   $('cameraSelect').disabled = !connected;
   $('refreshCameras').disabled = !connected;
   $('avatarPlaceholder').classList.toggle('hidden', connected);
+  $('miniModeBtn').disabled = !connected && !miniMode;
+  syncWindowControls();
   updateCaptureButtons();
+}
+
+function syncWindowControls() {
+  document.body.classList.toggle('mini-mode', miniMode);
+  $('miniModeBtn').textContent = miniMode ? '▣ Restore full view' : '▣ Pop-out AI';
+  $('miniModeBtn').disabled = !sessionConnected && !miniMode;
+  $('pinTopBtn').classList.toggle('active', pinnedOnTop);
+  $('pinTopBtn').setAttribute('aria-pressed', String(pinnedOnTop));
+  $('pinTopBtn').textContent = pinnedOnTop ? '⌖ Unpin window' : '⌖ Pin on top';
 }
 
 async function api(path, options = {}) {
@@ -98,6 +115,9 @@ async function api(path, options = {}) {
 }
 
 async function start() {
+  assistantCaption = '';
+  assistantReplyActive = false;
+  $('miniCaption').textContent = 'Waiting for the AI to speak…';
   $('startBtn').disabled = true;
   setState('Preparing session');
   toast('Minting a secure session token…');
@@ -207,10 +227,16 @@ async function joinRoom(url, token) {
 
 function handleLiveEvent(event) {
   if (event.type === 'session.output_transcript.delta') {
-    appendTranscript('AI', String(event.delta || ''));
+    const delta = String(event.delta || '');
+    if (!assistantReplyActive) assistantCaption = '';
+    assistantReplyActive = true;
+    appendTranscript('AI', delta);
+    assistantCaption = (assistantCaption + delta).slice(-360);
+    $('miniCaption').textContent = assistantCaption || 'The AI is speaking…';
   } else if (event.type === 'session.input_transcript.delta') {
     appendTranscript('YOU', String(event.delta || ''));
   } else if (event.type === 'session.output_audio.done') {
+    assistantReplyActive = false;
     appendTranscript('', '', true, true);
   } else if (event.type === 'session.started') {
     setState('Live conversation', true);
@@ -521,6 +547,25 @@ function finish(message) {
 
 $('startBtn').onclick = start;
 $('endBtn').onclick = endSession;
+$('miniModeBtn').onclick = async () => {
+  try {
+    const state = await window.desktop.setMiniMode(!miniMode);
+    miniMode = state.miniMode;
+    pinnedOnTop = state.pinned;
+    syncWindowControls();
+  } catch (error) {
+    toast(`Could not change window size: ${error.message}`, true);
+  }
+};
+$('pinTopBtn').onclick = async () => {
+  try {
+    const state = await window.desktop.setAlwaysOnTop(!pinnedOnTop);
+    pinnedOnTop = state.pinned;
+    syncWindowControls();
+  } catch (error) {
+    toast(`Could not change always-on-top setting: ${error.message}`, true);
+  }
+};
 $('micBtn').onclick = async () => {
   if (!micTrack) return;
   micEnabled = !micEnabled;
@@ -563,6 +608,30 @@ async function refreshKeyStatus() {
   $('keyStatus').innerHTML = `<i></i><span>${status.keyHint}</span>`;
 }
 
+async function refreshPrivateContext() {
+  const context = await window.desktop.privateContext();
+  $('privateContext').value = context;
+  $('privateContextStatus').textContent = context
+    ? 'Private context is saved encrypted on this PC.'
+    : 'No private context saved.';
+}
+
+$('savePrivateContext').onclick = async () => {
+  try {
+    const result = await window.desktop.savePrivateContext($('privateContext').value);
+    $('privateContextStatus').textContent = result.configured
+      ? 'Private context is saved encrypted on this PC.'
+      : 'No private context saved.';
+    toast('Private assistant context saved for future sessions.');
+  } catch (error) {
+    toast(error.message, true);
+  }
+};
+$('clearPrivateContext').onclick = async () => {
+  $('privateContext').value = '';
+  $('savePrivateContext').click();
+};
+
 $('saveKey').onclick = async () => {
   try {
     await window.desktop.saveKey($('apiKey').value);
@@ -595,6 +664,8 @@ window.addEventListener('beforeunload', () => {
   try {
     await refreshCameras().catch(error => console.warn('Could not list cameras.', error));
     await refreshKeyStatus();
+    await refreshPrivateContext();
+    syncWindowControls();
     const status = await api('/api/status');
     if (!status.configured) toast('Add your Nuance API key in Settings to get started.');
   } catch (error) {

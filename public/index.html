@@ -25,7 +25,7 @@
           <div class="avatar">MF</div>
           <div><b>Developed by MR FOX</b><small>Independent desktop app</small></div>
         </div>
-        <div class="version">NUANCE DESK · v1.1.0</div>
+        <div class="version">NUANCE DESK · v1.2.0</div>
       </div>
     </aside>
 
@@ -64,7 +64,10 @@
               <button class="control" id="micBtn" disabled>🎙 Mic on</button>
               <button class="control" id="cameraBtn" disabled>▣ Use camera</button>
               <button class="control" id="screenBtn" disabled>▧ Share screen</button>
+              <button class="control" id="miniModeBtn" disabled>▣ Pop-out AI</button>
+              <button class="control" id="pinTopBtn" type="button" aria-pressed="false">⌖ Pin on top</button>
             </div>
+            <div class="mini-caption" id="miniCaption" aria-live="polite">Start a conversation to see the AI here.</div>
             <div class="capture-tools">
               <label for="cameraSelect">CAMERA DEVICE</label>
               <div class="camera-row">
@@ -160,6 +163,16 @@
           <div class="button-row"><button class="primary" id="saveKey">Save API key securely</button><button class="control" id="clearKey">Remove key</button></div>
           <p class="help">Create or revoke keys at <a href="https://platform.nuancelabs.ai" target="_blank">platform.nuancelabs.ai</a>. Never paste your key into source code or share it in screenshots.</p>
           <hr>
+          <h3>Private assistant context</h3>
+          <p>Kept out of the persona editor and encrypted in this Windows profile. It is included in the system prompt sent to Nuance when a session starts.</p>
+          <label for="privateContext">PRIVATE ASSISTANT CONTEXT</label>
+          <textarea id="privateContext" rows="5" maxlength="5000" placeholder="Add background the assistant should know about you."></textarea>
+          <div class="button-row">
+            <button class="primary" id="savePrivateContext">Save privately</button>
+            <button class="control" id="clearPrivateContext">Clear</button>
+          </div>
+          <div class="event-line" id="privateContextStatus">Loading private context…</div>
+          <hr>
           <h3>API connection</h3>
           <div class="setting-row"><span>API base URL</span><code>https://api.nuancelabs.ai</code></div>
           <div class="setting-row"><span>Live transport</span><code>LiveKit · WebRTC</code></div>
@@ -177,6 +190,7 @@
             <article><h3>Conversation lifecycle</h3><p>POST <code>/conversation</code>, then poll <code>/conversation/{id}/events?after=…</code>. Keep polling open until <code>ended</code> so the session stays alive.</p></article>
             <article><h3>Media</h3><p>Microphone, one optional camera or screen/window video input, with local preview and explicit capture controls.</p></article>
             <article><h3>Events</h3><p>JSON events use the <code>nuance_live</code> topic. Transcript deltas update the live transcript; <code>session.output_audio.done</code> marks the end of a spoken reply.</p></article>
+            <article><h3>Private context & pop-out</h3><p>Optional context is encrypted locally and included in session prompts sent to Nuance. The same live window can be compacted and pinned above other windows.</p></article>
           </div>
           <div class="tip-note">Nuance Live is a preview API. Screen/window video is sent through the documented camera input; verify its visual interpretation against your Nuance deployment.</div>
           <p><a href="https://docs.nuancelabs.ai/" target="_blank">Open official Nuance Live documentation ↗</a></p>

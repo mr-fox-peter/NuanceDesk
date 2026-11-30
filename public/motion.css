@@ -207,6 +207,63 @@ select:focus-visible {
   cursor: not-allowed;
 }
 
+body.mini-mode .sidebar,
+body.mini-mode .topbar,
+body.mini-mode .right-col,
+body.mini-mode footer,
+body.mini-mode .capture-tools,
+body.mini-mode .capture-preview,
+body.mini-mode .notice {
+  display: none !important;
+}
+
+body.mini-mode .main {
+  padding: 10px;
+}
+
+body.mini-mode .studio-grid {
+  display: block;
+}
+
+body.mini-mode .stage-card {
+  padding: 11px;
+}
+
+body.mini-mode .card-head p {
+  display: none;
+}
+
+body.mini-mode .avatar-stage {
+  height: min(38vh, 240px);
+  min-height: 160px;
+  margin: 10px 0;
+}
+
+body.mini-mode .mini-caption {
+  display: block;
+  max-height: 3.3em;
+  margin: 0 0 10px;
+  overflow: hidden;
+  color: #c6d0de;
+  font-size: 11px;
+  line-height: 1.6;
+  text-overflow: ellipsis;
+}
+
+body.mini-mode .controls {
+  gap: 6px;
+}
+
+body.mini-mode .controls button {
+  flex: 1 1 30%;
+  padding: 9px 7px;
+  font-size: 10px;
+}
+
+.mini-caption {
+  display: none;
+}
+
 @keyframes page-enter {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }

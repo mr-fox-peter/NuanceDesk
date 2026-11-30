@@ -32,7 +32,7 @@ npm run pack:dir
 npm run dist
 ```
 
-`pack:dir` creates an unpacked Windows app; `dist` creates the Windows installer. Outputs go to `release/`. For a published release, maintainers push a version tag such as `v1.1.0`; GitHub Actions builds the installer, creates a portable ZIP and SHA-256 checksums, and attaches them to the GitHub Release. Keep compiled downloads on the Releases page rather than in source pull requests.
+`pack:dir` creates an unpacked Windows app; `dist` creates the Windows installer. Outputs go to `release/`. For a published release, maintainers push a version tag such as `v1.2.0`; GitHub Actions builds the installer, creates a portable ZIP and SHA-256 checksums, and attaches them to the GitHub Release. Keep compiled downloads on the Releases page rather than in source pull requests.
 
 ## Pull requests and issue reports
 
